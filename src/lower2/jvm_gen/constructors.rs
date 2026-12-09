@@ -97,18 +97,71 @@ pub(super) fn create_super_constructor(
     })
 }
 
+/// Creates `super$name`, a public method that calls the superclass
+/// implementation of `name` (`invokespecial`), for `#[jvm::extends]` classes
+/// whose overrides need to defer to the method they replace.
+///
+/// `spec` is `name(args)ret`, the method's name followed by its descriptor.
+pub(super) fn create_super_accessor(
+    cp: &mut InternedConstantPool,
+    super_class_index: u16,
+    spec: &str,
+) -> jvm::Result<jvm::Method> {
+    let invalid = || jvm::Error::VerificationError {
+        context: "superclass method".into(),
+        message: format!("expected `name(args)ret`, found `{spec}`"),
+    };
+    let open = spec.find('(').filter(|open| *open > 0).ok_or_else(invalid)?;
+    let (name, descriptor) = spec.split_at(open);
+    let close = descriptor.rfind(')').ok_or_else(invalid)?;
+    let params = descriptor_types(&descriptor[1..close]).ok_or_else(invalid)?;
+    let ret = &descriptor[close + 1..];
+    let ret = if ret == "V" {
+        Type::Void
+    } else {
+        match descriptor_types(ret).ok_or_else(invalid)?.as_slice() {
+            [ty] => ty.clone(),
+            _ => return Err(invalid()),
+        }
+    };
+    let mut instructions = vec![Instruction::Aload_0];
+    let mut local = 1u16;
+    for ty in &params {
+        instructions.push(get_load_instruction(ty, local)?);
+        local += get_type_size(ty);
+    }
+    let method = cp.add_method_ref(super_class_index, name, descriptor)?;
+    instructions.push(Instruction::Invokespecial(method));
+    instructions.push(return_instruction_for_type(&ret));
+    let accessor = format!("super${name}");
+    let code =
+        code_attribute_for_descriptor(cp, local, instructions, descriptor, false, None, &accessor)?;
+    Ok(jvm::Method {
+        access_flags: MethodAccessFlags::PUBLIC,
+        name_index: cp.add_utf8(&accessor)?,
+        descriptor_index: cp.add_utf8(descriptor)?,
+        attributes: vec![code],
+    })
+}
+
 /// The parameter types of a `(...)V` descriptor, reduced to their JVM local kinds.
 fn constructor_params(descriptor: &str) -> jvm::Result<Vec<Type>> {
-    let invalid = || jvm::Error::VerificationError {
-        context: "superclass constructor".into(),
-        message: format!("invalid constructor descriptor `{descriptor}`"),
-    };
-    let params = descriptor
+    descriptor
         .strip_prefix('(')
         .and_then(|rest| rest.strip_suffix(")V"))
-        .ok_or_else(invalid)?;
+        .and_then(descriptor_types)
+        .ok_or_else(|| jvm::Error::VerificationError {
+            context: "superclass constructor".into(),
+            message: format!("invalid constructor descriptor `{descriptor}`"),
+        })
+}
+
+/// A sequence of field descriptors, reduced to their JVM local kinds.
+fn descriptor_types(descriptors: &str) -> Option<Vec<Type>> {
+    let invalid = || ();
+    let parse = || -> Result<Vec<Type>, ()> {
     let mut types = Vec::new();
-    let mut chars = params.chars();
+    let mut chars = descriptors.chars();
     while let Some(c) = chars.next() {
         types.push(match c {
             'Z' | 'B' | 'C' | 'S' | 'I' => Type::I32,
@@ -129,6 +182,8 @@ fn constructor_params(descriptor: &str) -> jvm::Result<Vec<Type>> {
         });
     }
     Ok(types)
+    };
+    parse().ok()
 }
 
 pub(super) fn create_field_constructor(

@@ -1161,6 +1161,10 @@ pub fn annotation(args: TokenStream, item: TokenStream) -> TokenStream {
 /// impl become instance methods and override same-named superclass methods; a
 /// parameter named `this` receives the JVM receiver instead of appearing in
 /// the method descriptor. Bind the class with `#[jvm::class]` to construct it.
+///
+/// `supers = ["name(args)ret"]` adds a public `super$name` method per entry
+/// that calls the superclass implementation, for overrides that defer to it;
+/// bind it with `#[jvm::method("super$name")]`.
 #[proc_macro_attribute]
 pub fn extends(args: TokenStream, item: TokenStream) -> TokenStream {
     annotations::expand_extends(args.into(), item.into())

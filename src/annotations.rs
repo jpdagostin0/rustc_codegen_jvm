@@ -99,6 +99,8 @@ pub(crate) const EXTENDS_ANNOTATION: &str = "Lrcj/Extends;";
 pub(crate) struct Extends {
     pub super_class: String,
     pub constructors: Vec<String>,
+    /// Superclass methods to expose as `super$name`, written `name(args)ret`.
+    pub supers: Vec<String>,
 }
 
 pub(crate) fn extends(annotations: &[ClassAnnotation]) -> Option<Extends> {
@@ -129,6 +131,7 @@ pub(crate) fn extends(annotations: &[ClassAnnotation]) -> Option<Extends> {
     Some(Extends {
         super_class,
         constructors: strings("constructors"),
+        supers: strings("supers"),
     })
 }
 

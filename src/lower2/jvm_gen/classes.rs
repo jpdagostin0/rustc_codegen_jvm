@@ -146,6 +146,9 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
             &fields,
         )?);
     }
+    for spec in extends.iter().flat_map(|extends| &extends.supers) {
+        jvm_methods.push(constructors::create_super_accessor(&mut cp, super_class_index, spec)?);
+    }
     if !is_abstract && !template {
         jvm_methods.push(create_managed_copy_method(
             &mut cp,
