@@ -148,7 +148,11 @@ impl Type {
         let (arrays, primitive, name) = self.jvm_shape();
         descriptor.extend(std::iter::repeat_n('[', arrays));
         descriptor.push(primitive);
-        if primitive == 'L' {
+        if primitive == 'L' && name.starts_with('[') {
+            // A foreign array class: its name already is its descriptor.
+            descriptor.pop();
+            descriptor.push_str(name);
+        } else if primitive == 'L' {
             if name.contains('.') {
                 descriptor.extend(name.chars().map(|c| if c == '.' { '/' } else { c }));
             } else {

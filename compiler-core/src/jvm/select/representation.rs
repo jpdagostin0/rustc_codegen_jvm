@@ -30,13 +30,17 @@ pub(super) fn descriptor(types: &Types, ty: TypeId, output: &mut String) -> jvm:
             output.push(';');
         }
         Some(Type::Class(symbol) | Type::Interface(symbol)) => {
-            output.push('L');
-            output.push_str(
-                types
-                    .symbol_name(symbol)
-                    .ok_or_else(|| error("unknown JVM class"))?,
-            );
-            output.push(';');
+            let name = types
+                .symbol_name(symbol)
+                .ok_or_else(|| error("unknown JVM class"))?;
+            if name.starts_with('[') {
+                // A foreign array class: its name already is its descriptor.
+                output.push_str(name);
+            } else {
+                output.push('L');
+                output.push_str(name);
+                output.push(';');
+            }
         }
         Some(Type::Array(element)) => {
             output.push('[');

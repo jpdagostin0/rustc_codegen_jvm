@@ -116,7 +116,23 @@ pub fn classify_jvm_field_access(
     }
 }
 
+/// Whether `name` is an array type descriptor such as `[I` or
+/// `[Ljava/lang/String;`. The JVM names array classes by their descriptor.
+fn is_array_descriptor(name: &str) -> bool {
+    let element = name.trim_start_matches('[');
+    if element.len() == name.len() {
+        return false;
+    }
+    match element.strip_prefix('L').and_then(|rest| rest.strip_suffix(';')) {
+        Some(class_name) => validate_jvm_internal_class_name(class_name).is_ok(),
+        None => matches!(element, "Z" | "B" | "C" | "S" | "I" | "J" | "F" | "D"),
+    }
+}
+
 fn validate_jvm_internal_class_name(class_name: &str) -> Result<(), String> {
+    if is_array_descriptor(class_name) {
+        return Ok(());
+    }
     if class_name.is_empty()
         || class_name.starts_with('/')
         || class_name.ends_with('/')
