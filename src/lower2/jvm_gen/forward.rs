@@ -11,9 +11,28 @@ pub(super) fn emit(
     module: &oomir::Module,
     relative_methods: &HashSet<oomir::FunctionKey>,
     interface: bool,
-    mixin: bool,
+    template: bool,
 ) -> jvm::Result<Vec<jvm::Method>> {
-    let signature = &recipe.signature;
+    // In a template class (Mixin or `#[jvm::extends]`) a parameter named
+    // `this` is not part of the JVM method: it receives the JVM receiver, so
+    // Rust code can call the methods the object inherits.
+    let this_param = (template && !recipe.signature.is_static)
+        .then(|| {
+            recipe
+                .signature
+                .params
+                .iter()
+                .skip(1)
+                .position(|(name, ty)| name == "this" && ty.is_jvm_reference_type())
+                .map(|index| index + 1)
+        })
+        .flatten();
+    let jvm_signature = this_param.map(|index| {
+        let mut signature = recipe.signature.clone();
+        signature.params.remove(index);
+        signature
+    });
+    let signature = jvm_signature.as_ref().unwrap_or(&recipe.signature);
     let source_relative = signature.is_static && signature.supports_relative_pointer_abi();
     let emitted_signature = if source_relative {
         Cow::Owned(signature.relative_pointer_abi_signature())
@@ -26,7 +45,7 @@ pub(super) fn emit(
         Cow::Borrowed(name)
     };
     let (instructions, max_locals) =
-        body(cp, owner, recipe, module, relative_methods, source_relative)?;
+        body(cp, owner, recipe, module, relative_methods, source_relative, this_param)?;
     let descriptor = emitted_signature.to_string();
     let code = code_attribute_for_descriptor(
         cp,
@@ -68,9 +87,9 @@ pub(super) fn emit(
         descriptor_index: cp.add_utf8(&descriptor)?,
         attributes,
     }];
-    if mixin {
-        // A Mixin template keeps only the JVM-visible instance method; Rust
-        // calls the canonical owner-module body directly, and Mixin rejects
+    if template {
+        // A template keeps only the JVM-visible instance method; Rust calls
+        // the canonical owner-module body directly, and Mixin rejects
         // non-private static methods.
         return Ok(methods);
     }
@@ -110,6 +129,7 @@ fn body(
     module: &oomir::Module,
     relative_methods: &HashSet<oomir::FunctionKey>,
     source_relative: bool,
+    this_param: Option<usize>,
 ) -> jvm::Result<(Vec<Instruction>, u16)> {
     let target_signature = &recipe.target_signature;
     if recipe.signature.params.len() != target_signature.params.len() || !target_signature.is_static
@@ -135,6 +155,10 @@ fn body(
         .zip(&target_signature.params)
         .enumerate()
     {
+        if this_param == Some(index) {
+            code.push(Instruction::Aload_0);
+            continue;
+        }
         let receiver = !recipe.signature.is_static && index == 0;
         let actual_source = if receiver {
             &Type::Class(owner.to_owned())

@@ -1150,6 +1150,24 @@ pub fn annotation(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Makes the class of a unit struct extend a Java class.
+///
+/// `constructors` lists constructor descriptors. Each may be followed by `:`
+/// and the superclass constructor descriptor to call (default: the same). The
+/// superclass constructor receives the leading arguments, and the remaining
+/// ones initialise the struct's leading fields in declaration order; other
+/// fields start as null, zero or false. Without `constructors` the class gets
+/// the usual all-fields constructor calling `super()`. Methods of the struct's inherent
+/// impl become instance methods and override same-named superclass methods; a
+/// parameter named `this` receives the JVM receiver instead of appearing in
+/// the method descriptor. Bind the class with `#[jvm::class]` to construct it.
+#[proc_macro_attribute]
+pub fn extends(args: TokenStream, item: TokenStream) -> TokenStream {
+    annotations::expand_extends(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -31,6 +31,106 @@ pub(in crate::lower2) fn create_default_constructor(
     })
 }
 
+/// Creates a constructor for a class declared with `#[jvm::extends]`.
+///
+/// `spec` is a constructor descriptor, optionally followed by `:` and the
+/// descriptor of the superclass constructor to call (default: the same one).
+/// The superclass constructor receives the leading arguments; the remaining
+/// ones initialise the struct's leading fields, in declaration order. Fields
+/// without an argument keep the JVM default (null, zero or false).
+pub(super) fn create_super_constructor(
+    cp: &mut InternedConstantPool,
+    this_class_index: u16,
+    super_class_index: u16,
+    fields: &[(String, Type)],
+    spec: &str,
+) -> jvm::Result<jvm::Method> {
+    let (descriptor, super_descriptor) = spec.split_once(':').unwrap_or((spec, spec));
+    let params = constructor_params(descriptor)?;
+    let super_params = constructor_params(super_descriptor)?;
+    if super_params.len() > params.len()
+        || params.len() - super_params.len() > fields.len()
+        || super_params
+            .iter()
+            .zip(&params)
+            .any(|(a, b)| get_type_size(a) != get_type_size(b) || a.is_jvm_reference_type() != b.is_jvm_reference_type())
+    {
+        return Err(jvm::Error::VerificationError {
+            context: "superclass constructor".into(),
+            message: format!(
+                "`{descriptor}` must start with the parameters of `{super_descriptor}` and have at most one more per field"
+            ),
+        });
+    }
+    let mut instructions = vec![Instruction::Aload_0];
+    let mut local = 1u16;
+    for ty in &super_params {
+        instructions.push(get_load_instruction(ty, local)?);
+        local += get_type_size(ty);
+    }
+    let max_locals = 1 + params.iter().map(get_type_size).sum::<u16>();
+    let super_init = cp.add_method_ref(super_class_index, "<init>", super_descriptor)?;
+    instructions.push(Instruction::Invokespecial(super_init));
+    for (ty, (field_name, field_ty)) in params[super_params.len()..].iter().zip(fields) {
+        let field =
+            cp.add_field_ref(this_class_index, field_name, &field_ty.to_jvm_descriptor())?;
+        instructions.push(Instruction::Aload_0);
+        instructions.push(get_load_instruction(ty, local)?);
+        instructions.push(Instruction::Putfield(field));
+        local += get_type_size(ty);
+    }
+    instructions.push(Instruction::Return);
+    let code = code_attribute_for_descriptor(
+        cp,
+        max_locals,
+        instructions,
+        descriptor,
+        false,
+        None,
+        "<init>",
+    )?;
+    Ok(jvm::Method {
+        access_flags: MethodAccessFlags::PUBLIC,
+        name_index: cp.add_utf8("<init>")?,
+        descriptor_index: cp.add_utf8(descriptor)?,
+        attributes: vec![code],
+    })
+}
+
+/// The parameter types of a `(...)V` descriptor, reduced to their JVM local kinds.
+fn constructor_params(descriptor: &str) -> jvm::Result<Vec<Type>> {
+    let invalid = || jvm::Error::VerificationError {
+        context: "superclass constructor".into(),
+        message: format!("invalid constructor descriptor `{descriptor}`"),
+    };
+    let params = descriptor
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(")V"))
+        .ok_or_else(invalid)?;
+    let mut types = Vec::new();
+    let mut chars = params.chars();
+    while let Some(c) = chars.next() {
+        types.push(match c {
+            'Z' | 'B' | 'C' | 'S' | 'I' => Type::I32,
+            'J' => Type::I64,
+            'F' => Type::F32,
+            'D' => Type::F64,
+            'L' | '[' => {
+                let mut c = c;
+                while c == '[' {
+                    c = chars.next().ok_or_else(invalid)?;
+                }
+                if c == 'L' {
+                    chars.by_ref().find(|c| *c == ';').ok_or_else(invalid)?;
+                }
+                Type::Class("java/lang/Object".into())
+            }
+            _ => return Err(invalid()),
+        });
+    }
+    Ok(types)
+}
+
 pub(super) fn create_field_constructor(
     cp: &mut InternedConstantPool,
     this_class_index: u16,

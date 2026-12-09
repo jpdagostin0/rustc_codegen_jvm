@@ -39,6 +39,11 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
     // Mixin templates are never instantiated as Rust values, so they need no
     // runtime copy support (and must not add runtime interfaces to targets).
     let is_abstract = is_abstract || mixin;
+    // `#[jvm::extends]` classes are Java objects built by a mirrored superclass
+    // constructor. Like Mixin templates they are not Rust values: no copy or
+    // equality helpers, and no static bridges.
+    let extends = crate::annotations::extends(annotations);
+    let template = mixin || extends.is_some();
     let fields: Vec<_> = fields
         .iter()
         .filter(|(_, field_ty)| field_ty.has_jvm_value())
@@ -48,7 +53,11 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
 
     let this_class_index = cp.add_class(class_name_jvm)?;
 
-    let super_class_index = cp.add_class(super_class_name_jvm)?;
+    let super_class_index = cp.add_class(
+        extends
+            .as_ref()
+            .map_or(super_class_name_jvm, |extends| extends.super_class.as_str()),
+    )?;
 
     let mut seen_interfaces = HashSet::default();
     let mut interface_indices: Vec<u16> = Vec::with_capacity(implements_interfaces.len());
@@ -60,7 +69,7 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
         let interface_index = cp.add_class(interface_name)?;
         interface_indices.push(interface_index);
     }
-    if !is_abstract {
+    if !is_abstract && !template {
         let rust_copy_interface = "org/rustlang/runtime/RustCopy";
         if seen_interfaces.insert(rust_copy_interface) {
             interface_indices.push(cp.add_class(rust_copy_interface)?);
@@ -104,12 +113,28 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
 
     // Fielded Rust structs/enums must be initialized with all fields. Only genuinely
     // fieldless classes keep a no-args constructor.
-    let constructor = if fields.is_empty() {
-        create_default_constructor(&mut cp, super_class_index)?
-    } else {
-        create_field_constructor(&mut cp, this_class_index, super_class_index, &fields)?
+    let mut jvm_methods = match &extends {
+        Some(extends) if !extends.constructors.is_empty() => extends
+            .constructors
+            .iter()
+            .map(|descriptor| {
+                constructors::create_super_constructor(
+                    &mut cp,
+                    this_class_index,
+                    super_class_index,
+                    &fields,
+                    descriptor,
+                )
+            })
+            .collect::<jvm::Result<Vec<_>>>()?,
+        _ if fields.is_empty() => vec![create_default_constructor(&mut cp, super_class_index)?],
+        _ => vec![create_field_constructor(
+            &mut cp,
+            this_class_index,
+            super_class_index,
+            &fields,
+        )?],
     };
-    let mut jvm_methods = vec![constructor];
     if fields
         .iter()
         .any(|(_, field_ty)| matches!(field_ty, Type::Pointer(_)))
@@ -121,7 +146,7 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
             &fields,
         )?);
     }
-    if !is_abstract {
+    if !is_abstract && !template {
         jvm_methods.push(create_managed_copy_method(
             &mut cp,
             this_class_index,
@@ -209,7 +234,7 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
                     module,
                     relative_static_methods,
                     false,
-                    mixin,
+                    template,
                 )?);
             }
             DataTypeMethod::Function(_) => unreachable!("body was consumed above"),
@@ -240,7 +265,7 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
                         kind,
                     )?,
                     AdtHelperKind::StaticPartialEqEnum { .. } => unreachable!("handled above"),
-                    AdtHelperKind::PartialEqClass { .. } if mixin => continue,
+                    AdtHelperKind::PartialEqClass { .. } if template => continue,
                     AdtHelperKind::PartialEqClass { fields } => {
                         let method_desc = format!("(L{};)Z", class_name_jvm);
                         let name_index = cp.add_utf8(method_name)?;

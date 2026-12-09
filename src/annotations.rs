@@ -91,6 +91,47 @@ pub(crate) fn is_mixin(annotations: &[ClassAnnotation]) -> bool {
         .any(|item| item.annotation.class == MIXIN_ANNOTATION)
 }
 
+/// Pseudo-annotation written by `#[jvm::extends]`. It is never emitted; it
+/// makes the struct's class a subclass of a Java class.
+pub(crate) const EXTENDS_ANNOTATION: &str = "Lrcj/Extends;";
+
+/// A Java superclass and the superclass constructors to mirror.
+pub(crate) struct Extends {
+    pub super_class: String,
+    pub constructors: Vec<String>,
+}
+
+pub(crate) fn extends(annotations: &[ClassAnnotation]) -> Option<Extends> {
+    let data = &annotations
+        .iter()
+        .find(|item| item.annotation.class == EXTENDS_ANNOTATION)?
+        .annotation;
+    let strings = |name: &str| -> Vec<String> {
+        data.elements
+            .iter()
+            .filter(|(key, _)| key == name)
+            .flat_map(|(_, value)| match value {
+                Value::Array(values) => values.clone(),
+                value => vec![value.clone()],
+            })
+            .filter_map(|value| match value {
+                Value::String(v) | Value::Class(v) => Some(v),
+                _ => None,
+            })
+            .collect()
+    };
+    let super_class = strings("value").into_iter().next()?;
+    let super_class = super_class
+        .strip_prefix('L')
+        .and_then(|name| name.strip_suffix(';'))
+        .unwrap_or(&super_class)
+        .to_owned();
+    Some(Extends {
+        super_class,
+        constructors: strings("constructors"),
+    })
+}
+
 pub(crate) fn attributes(
     annotations: &[ClassAnnotation],
     cp: &mut InternedConstantPool,
@@ -98,6 +139,9 @@ pub(crate) fn attributes(
     let mut visible = Vec::new();
     let mut invisible = Vec::new();
     for item in annotations {
+        if item.annotation.class == EXTENDS_ANNOTATION {
+            continue;
+        }
         match item.retention {
             Retention::Runtime => visible.push(item.annotation.encode(cp)?),
             Retention::Class => invisible.push(item.annotation.encode(cp)?),

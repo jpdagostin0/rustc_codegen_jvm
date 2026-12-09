@@ -240,6 +240,44 @@ fn number(expr: &Expr, negative: bool) -> syn::Result<Value> {
     .ok_or_else(invalid)
 }
 
+struct ExtendsArgs {
+    class: LitStr,
+    constructors: Vec<LitStr>,
+}
+
+impl Parse for ExtendsArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let class = input.parse()?;
+        let mut constructors = Vec::new();
+        while !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let name: Ident = input.parse()?;
+            if name != "constructors" {
+                return Err(syn::Error::new_spanned(name, "expected `constructors`"));
+            }
+            input.parse::<Token![=]>()?;
+            let content;
+            syn::bracketed!(content in input);
+            constructors.extend(Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?);
+        }
+        Ok(Self { class, constructors })
+    }
+}
+
+/// `#[jvm::extends("a.b.Super", constructors = ["(I)V"])]` is carried to the
+/// backend as the pseudo-annotation `rcj.Extends`, which is never emitted.
+pub(super) fn expand_extends(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+    let ExtendsArgs { class, constructors } = syn::parse2(args)?;
+    let constructors = (!constructors.is_empty()).then(|| quote!(constructors = [#(#constructors),*],));
+    expand(
+        quote!("rcj.Extends", value = [class(#class)], #constructors retention = "class"),
+        item,
+    )
+}
+
 pub(super) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
     let args: AnnotationArgs = syn::parse2(args)?;
     let payload = json!({"retention": args.retention, "annotation": args.annotation}).to_string();
